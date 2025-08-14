@@ -190,6 +190,98 @@ async function handleReadFileContentTool(args: any) {
   }
 }
 
+async function handleGrepSearchTool(args: any) {
+  const input = (args ?? {}) as { 
+    pattern: string;
+    path?: string; 
+    file_pattern?: string;
+    case_sensitive?: boolean;
+    recursive?: boolean;
+    max_results?: number;
+    show_line_numbers?: boolean;
+  };
+  
+  try {
+    // セキュリティのため、危険な文字をエスケープ
+    const pattern = input.pattern.replace(/[;&|`$()]/g, '');
+    let searchPath = (input.path || "/").replace(/[;&|`$()]/g, '');
+    
+    // 相対パスの場合は絶対パスに変換
+    if (!searchPath.startsWith('/')) {
+      searchPath = process.cwd() + '/' + searchPath;
+    }
+    
+    let command = 'grep';
+    
+    // オプションの設定
+    let options = '';
+    if (!input.case_sensitive) {
+      options += 'i'; // case insensitive
+    }
+    if (input.show_line_numbers) {
+      options += 'n'; // show line numbers
+    }
+    if (input.recursive !== false) {
+      options += 'r'; // recursive by default
+    }
+    options += 'H'; // show filename
+    
+    if (options) {
+      command += ` -${options}`;
+    }
+    
+    // パターンとパスを追加
+    command += ` "${pattern}" "${searchPath}"`;
+    
+    // ファイルパターンの指定
+    if (input.file_pattern) {
+      const filePattern = input.file_pattern.replace(/[;&|`$()]/g, '');
+      command += ` --include="${filePattern}"`;
+    }
+    
+    // 結果数を制限
+    const maxResults = input.max_results || 100;
+    command += ` | head -${maxResults}`;
+    
+    const { stdout, stderr } = await execAsync(command, { 
+      timeout: 15000, // 15秒タイムアウト
+    });
+    
+    let result = "";
+    if (stdout) {
+      const lines = stdout.trim().split('\n').filter(line => line);
+      if (lines.length === 0) {
+        result = `No matches found for pattern "${input.pattern}"`;
+      } else {
+        result = `Found ${lines.length} match(es) for pattern "${input.pattern}":\n\n`;
+        result += lines.join('\n');
+        if (lines.length >= maxResults) {
+          result += `\n\n(Results limited to ${maxResults} matches)`;
+        }
+      }
+    } else {
+      result = `No matches found for pattern "${input.pattern}"`;
+    }
+    
+    if (stderr && !stderr.includes('Permission denied')) {
+      result += `\n\nWarnings/Errors:\n${stderr}`;
+    }
+    
+    return {
+      content: [
+        { type: "text", text: result }
+      ]
+    };
+  } catch (error: any) {
+    const errorMessage = error.message || "Unknown error occurred";
+    return {
+      content: [
+        { type: "text", text: `Error searching with grep: ${errorMessage}` }
+      ]
+    };
+  }
+}
+
 async function main() {
   const server = new Server(
     { name: "ts-my-mcp", version: "0.1.0" },
@@ -260,6 +352,24 @@ async function main() {
             required: ["file_path"],
             additionalProperties: false
           }
+        },
+        {
+          name: "grep_search",
+          description: "Search for text patterns in files using grep command.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              pattern: { type: "string", description: "Text pattern to search for" },
+              path: { type: "string", description: "Directory or file path to search in (defaults to root '/')" },
+              file_pattern: { type: "string", description: "File pattern to limit search (e.g., '*.txt', '*.py')" },
+              case_sensitive: { type: "boolean", description: "Whether search should be case sensitive (defaults to false)" },
+              recursive: { type: "boolean", description: "Whether to search recursively in subdirectories (defaults to true)" },
+              max_results: { type: "number", description: "Maximum number of results to return (defaults to 100)" },
+              show_line_numbers: { type: "boolean", description: "Whether to show line numbers in results (defaults to false)" }
+            },
+            required: ["pattern"],
+            additionalProperties: false
+          }
         }
       ]
     };
@@ -279,6 +389,8 @@ async function main() {
         return await handleFindFilesTool(args);
       case "read_file_content":
         return await handleReadFileContentTool(args);
+      case "grep_search":
+        return await handleGrepSearchTool(args);
       default:
         throw new Error("Unknown tool: " + toolName);
     }
